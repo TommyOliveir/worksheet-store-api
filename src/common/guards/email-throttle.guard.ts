@@ -7,15 +7,17 @@ import {
 import { createHash } from 'crypto';
 import { Request, Response } from 'express';
 
-// Per-account limit on login attempts, on top of the per-IP limit the global
-// ThrottlerGuard applies. Without it, an attacker spreading guesses for one
-// account over many IPs would never hit a limit.
-const LOGIN_ATTEMPTS_LIMIT = 10;
-const LOGIN_ATTEMPTS_TTL_MS = 15 * 60 * 1000;
-const THROTTLER_NAME = 'login-email';
+// Per-email limit for routes that take an email in the body (login, forgot
+// password), on top of the per-IP limit the global ThrottlerGuard applies.
+// Without it, requests for one account spread over many IPs would never hit
+// a limit: password guessing on login, an inbox flood on forgot-password.
+// Each route counts separately.
+const EMAIL_ATTEMPTS_LIMIT = 10;
+const EMAIL_ATTEMPTS_TTL_MS = 15 * 60 * 1000;
+const THROTTLER_NAME = 'per-email';
 
 @Injectable()
-export class LoginAttemptsGuard implements CanActivate {
+export class EmailThrottleGuard implements CanActivate {
   constructor(
     @InjectThrottlerStorage() private readonly storage: ThrottlerStorage,
   ) {}
@@ -31,12 +33,13 @@ export class LoginAttemptsGuard implements CanActivate {
     }
 
     // Hashed so the in-memory store never holds email addresses.
-    const key = createHash('sha256').update(`login:${email}`).digest('hex');
+    const route = `${context.getClass().name}.${context.getHandler().name}`;
+    const key = createHash('sha256').update(`${route}:${email}`).digest('hex');
     const { isBlocked, timeToBlockExpire } = await this.storage.increment(
       key,
-      LOGIN_ATTEMPTS_TTL_MS,
-      LOGIN_ATTEMPTS_LIMIT,
-      LOGIN_ATTEMPTS_TTL_MS,
+      EMAIL_ATTEMPTS_TTL_MS,
+      EMAIL_ATTEMPTS_LIMIT,
+      EMAIL_ATTEMPTS_TTL_MS,
       THROTTLER_NAME,
     );
 

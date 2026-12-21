@@ -12,10 +12,15 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 import { JwtRefreshStrategy } from './strategies/jwt-refresh.strategy';
 import { SessionCleanupService } from './session-cleanup.service';
 import { GoogleTokenVerifier } from './google-token.verifier';
+import { AuthTokenService } from './auth-token.service';
+import { EmailVerificationService } from './email-verification.service';
+import { PasswordResetService } from './password-reset.service';
+import { MailModule } from '../mail/mail.module';
 
 @Module({
   imports: [
     PassportModule,
+    MailModule,
     // No default secret: access and refresh tokens are signed with different
     // ones, so every sign call names its own.
     JwtModule.register({}),
@@ -34,6 +39,9 @@ import { GoogleTokenVerifier } from './google-token.verifier';
     JwtRefreshStrategy,
     SessionCleanupService,
     GoogleTokenVerifier,
+    AuthTokenService,
+    EmailVerificationService,
+    PasswordResetService,
   ],
   exports: [AuthService],
 })

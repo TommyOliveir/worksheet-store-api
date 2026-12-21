@@ -1,15 +1,18 @@
-import { Controller, Post, Get, Body, Param, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Get,
+  Body,
+  Param,
+  UseGuards,
+  ForbiddenException,
+} from '@nestjs/common';
 import { OrdersService, VerifiedCheckoutSession } from './orders.service';
 import { GetUser } from '../../common/decorators/get-user.decorator';
 import { Order } from '@prisma/client';
-import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { StripeService } from '../stripe/stripe.service';
-
-// Interface matching what JwtAuthGuard attaches to request
-interface AuthenticatedUser {
-  id: string;
-  email: string;
-}
+import { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 
 @Controller('orders')
 @UseGuards(JwtAuthGuard)
@@ -40,6 +43,14 @@ export class OrdersController {
     @GetUser() user: AuthenticatedUser,
     @Body('worksheetIds') worksheetIds: string[],
   ) {
+    // Receipts and download access are tied to the email, so it has to be
+    // one the buyer can actually read before they pay.
+    if (!user.emailVerifiedAt) {
+      throw new ForbiddenException(
+        'Verify your email address before checking out',
+      );
+    }
+
     // Step 1: Create local order in Prisma DB (status: PENDING)
     const order = await this.ordersService.createPendingOrder(
       user.id,

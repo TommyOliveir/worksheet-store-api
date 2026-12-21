@@ -34,7 +34,14 @@ function contextFor(
 }
 
 describe('AuthController rate limits', () => {
-  it.each(['login', 'register', 'google'] as const)(
+  it.each([
+    'login',
+    'register',
+    'google',
+    'verifyEmail',
+    'forgotPassword',
+    'resetPassword',
+  ] as const)(
     'should allow five %s requests per IP per minute and reject the sixth',
     async (route) => {
       const guard = await createGuard();
@@ -51,6 +58,19 @@ describe('AuthController rate limits', () => {
       ).rejects.toBeInstanceOf(ThrottlerException);
     },
   );
+
+  it('should allow three verification emails per hour and reject the fourth', async () => {
+    const guard = await createGuard();
+    const handler = AuthController.prototype.resendVerification;
+
+    for (let i = 0; i < 3; i++) {
+      await expect(guard.canActivate(contextFor(handler))).resolves.toBe(true);
+    }
+
+    await expect(guard.canActivate(contextFor(handler))).rejects.toBeInstanceOf(
+      ThrottlerException,
+    );
+  });
 
   it('should count each IP separately', async () => {
     const guard = await createGuard();

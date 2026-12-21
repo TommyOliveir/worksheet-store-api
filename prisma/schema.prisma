@@ -12,6 +12,11 @@ enum Role {
   ADMIN
 }
 
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
 enum OrderStatus {
   PENDING
   COMPLETED
@@ -27,6 +32,9 @@ model User {
   // Google's stable account id (the ID token's `sub`). Set once an account
   // has signed in with Google, and used to find it again on later sign-ins.
   googleId  String?     @unique
+  // Set once the user proves they own the email: by its verification link, a
+  // password reset, or a Google sign-in (Google verifies the address).
+  emailVerifiedAt DateTime?
   fullName  String
   role      Role        @default(BUYER)
   createdAt DateTime    @default(now())
@@ -34,6 +42,7 @@ model User {
   worksheets Worksheet[] @relation("TeacherWorksheets")
   orders    Order[]
   sessions  Session[]
+  authTokens AuthToken[]
 }
 
 // A login creates a row here and both tokens carry its id. Auth is decided by
@@ -57,6 +66,22 @@ model Session {
   createdAt        DateTime  @default(now())
 
   @@index([userId])
+  @@index([expiresAt])
+}
+
+// Single-use links sent by email (verification, password reset). Only the
+// SHA-256 of the token is stored; the raw value exists only in the email.
+model AuthToken {
+  id        String        @id @default(uuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  @@index([userId, type])
   @@index([expiresAt])
 }
 

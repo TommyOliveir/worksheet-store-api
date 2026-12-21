@@ -1,12 +1,13 @@
 import {
   Inject,
   Injectable,
+  Logger,
   UnauthorizedException,
   ConflictException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { createHash, randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -15,6 +16,8 @@ import { AUTH_CONFIG, AuthConfig } from './auth.config';
 import { AuthTokens } from './auth-cookie.service';
 import { GoogleLoginDto } from './dto/google-login.dto';
 import { GoogleIdentity, GoogleTokenVerifier } from './google-token.verifier';
+import { hashesMatch, hashToken } from './token-hash.util';
+import { EmailVerificationService } from './email-verification.service';
 
 export interface AuthResult {
   user: Omit<User, 'password'>;
@@ -47,21 +50,6 @@ const REFRESH_REUSE_GRACE_MS = 30_000;
 // disclose which emails are registered.
 const ABSENT_USER_PASSWORD_HASH = bcrypt.hashSync('absent-user', 10);
 
-// SHA-256 rather than bcrypt. A refresh token is a long random-salted JWT, not
-// a guessable password, so a slow hash adds nothing; and bcrypt only reads the
-// first 72 bytes, which for these JWTs is the header plus the user id, so
-// every token a user was ever issued would compare equal.
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
-}
-
-function hashesMatch(a: string | null, b: string): boolean {
-  if (!a || a.length !== b.length) {
-    return false;
-  }
-  return timingSafeEqual(Buffer.from(a), Buffer.from(b));
-}
-
 function withoutPassword(user: User): Omit<User, 'password'> {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { password: _, ...result } = user;
@@ -70,11 +58,14 @@ function withoutPassword(user: User): Omit<User, 'password'> {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     @Inject(AUTH_CONFIG) private readonly config: AuthConfig,
     private readonly googleVerifier: GoogleTokenVerifier,
+    private readonly emailVerification: EmailVerificationService,
   ) {}
 
   async register(
@@ -91,11 +82,12 @@ export class AuthService {
 
     const hashedPassword = await bcrypt.hash(dto.password, 10);
 
+    let result: AuthResult;
     try {
       // Written together: a session that failed after the user was created
       // would report an error for an account that now exists, and the retry
       // would be rejected as a duplicate email with no way forward.
-      return await this.prisma.$transaction(async (tx) => {
+      result = await this.prisma.$transaction(async (tx) => {
         // `role` is deliberately not read from the request. It defaults to
         // BUYER in the schema, so signup cannot be used to mint an ADMIN.
         const user = await tx.user.create({
@@ -121,6 +113,10 @@ export class AuthService {
 
       throw error;
     }
+
+    // After the commit: the email carries a token for the saved account.
+    await this.sendVerificationLink(result.user);
+    return result;
   }
 
   async login(dto: LoginDto, client: ClientInfo = {}): Promise<AuthResult> {
@@ -296,14 +292,33 @@ export class AuthService {
           'This email is linked to a different Google account',
         );
       }
+      // Linking proves ownership of the email the same way a Google sign-up
+      // does, so an unverified password account becomes verified.
       return db.user.update({
         where: { id: existing.id },
-        data: { googleId },
+        data: {
+          googleId,
+          emailVerifiedAt: existing.emailVerifiedAt ?? new Date(),
+        },
       });
     }
 
     // As in register, the role is left to the schema default (BUYER).
-    return db.user.create({ data: { email, fullName, googleId } });
+    // Google only hands over verified emails (googleLogin checks), so the
+    // address counts as verified from the start.
+    return db.user.create({
+      data: { email, fullName, googleId, emailVerifiedAt: new Date() },
+    });
+  }
+
+  // The account exists either way, so a failed email doesn't fail sign-up:
+  // it is logged, and the user can ask for another one from the banner.
+  private async sendVerificationLink(user: Pick<User, 'id' | 'email'>) {
+    try {
+      await this.emailVerification.sendLink(user);
+    } catch {
+      this.logger.warn(`Verification email not sent for new user ${user.id}`);
+    }
   }
 
   private async startSession(
