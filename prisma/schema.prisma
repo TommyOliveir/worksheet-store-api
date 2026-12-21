@@ -35,6 +35,9 @@ model User {
   // Set once the user proves they own the email: by its verification link, a
   // password reset, or a Google sign-in (Google verifies the address).
   emailVerifiedAt DateTime?
+  // Set when the user deleted their account. The row stays, stripped of
+  // personal data, so the orders that point at it keep their history.
+  deletedAt DateTime?
   fullName  String
   role      Role        @default(BUYER)
   createdAt DateTime    @default(now())

@@ -29,6 +29,7 @@ function buyer(emailVerifiedAt: Date | null): AuthenticatedUser {
     email: 'a@example.com',
     googleId: null,
     emailVerifiedAt,
+    deletedAt: null,
     fullName: 'A User',
     role: 'BUYER',
     createdAt: new Date(),

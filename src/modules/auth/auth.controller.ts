@@ -33,15 +33,12 @@ import { PasswordResetService } from './password-reset.service';
 import { EmailTokenDto } from './dto/email-token.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { CREDENTIALS_THROTTLE } from './auth-throttle.constants';
 
 // Tokens travel only as httpOnly cookies; the body carries the user alone.
 export interface AuthResponse {
   user: Omit<User, 'password'>;
 }
-
-// Per IP, for the routes that take credentials or create accounts: enough for
-// a person retyping a password, far too few for guessing one.
-const CREDENTIALS_THROTTLE = { default: { limit: 5, ttl: 60_000 } };
 
 // Each resend is an email out of our sending quota and into the user's inbox.
 const RESEND_VERIFICATION_THROTTLE = {

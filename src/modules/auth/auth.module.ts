@@ -43,6 +43,6 @@ import { MailModule } from '../mail/mail.module';
     EmailVerificationService,
     PasswordResetService,
   ],
-  exports: [AuthService],
+  exports: [AuthService, AuthCookieService],
 })
 export class AuthModule {}

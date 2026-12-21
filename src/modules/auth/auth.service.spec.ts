@@ -26,6 +26,7 @@ const user: User = {
   password: 'hashed',
   googleId: null,
   emailVerifiedAt: null,
+  deletedAt: null,
   fullName: 'A User',
   role: 'BUYER',
   createdAt: new Date(),
