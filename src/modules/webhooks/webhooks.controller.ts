@@ -9,12 +9,16 @@ import {
   HttpStatus,
   RawBodyRequest,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { Request } from 'express';
 import { OrdersService } from '../orders/orders.service';
 import { StripeService } from '../stripe/stripe.service';
 import { Public } from '../../common/decorators/public.decorator';
 import Stripe from 'stripe';
 
+// Stripe retries and bursts deliveries from a few IPs; throttling them would
+// drop payment confirmations. The signature check is what protects this route.
+@SkipThrottle()
 @Controller('webhooks')
 export class WebhookController {
   constructor(

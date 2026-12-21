@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'crypto';
+import * as bcrypt from 'bcrypt';
 import { Prisma, User } from '@prisma/client';
 import { AuthService, StaleRefreshTokenException } from './auth.service';
 import { AuthConfig } from './auth.config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { GoogleIdentity, GoogleTokenVerifier } from './google-token.verifier';
+import { EmailVerificationService } from './email-verification.service';
 
 const config: AuthConfig = {
   accessSecret: 'access-secret',
@@ -23,6 +25,8 @@ const user: User = {
   email: 'a@example.com',
   password: 'hashed',
   googleId: null,
+  emailVerifiedAt: null,
+  deletedAt: null,
   fullName: 'A User',
   role: 'BUYER',
   createdAt: new Date(),
@@ -38,6 +42,7 @@ function sessionRow(overrides: Record<string, unknown> = {}) {
     userId: user.id,
     user,
     userAgent: null,
+    ipAddress: null,
     refreshTokenHash: sha256('current-token'),
     refreshedAt: null,
     expiresAt: new Date(Date.now() + 60_000),
@@ -78,14 +83,16 @@ function setup(session: ReturnType<typeof sessionRow> | null) {
   const googleVerifier = {
     verify: vi.fn().mockResolvedValue(googleIdentity),
   };
+  const emailVerification = { sendLink: vi.fn().mockResolvedValue(undefined) };
   const jwt = new JwtService();
   const service = new AuthService(
     prisma as unknown as PrismaService,
     jwt,
     config,
     googleVerifier as unknown as GoogleTokenVerifier,
+    emailVerification as unknown as EmailVerificationService,
   );
-  return { prisma, jwt, service, googleVerifier };
+  return { prisma, jwt, service, googleVerifier, emailVerification };
 }
 
 describe('AuthService.refresh', () => {
@@ -176,7 +183,7 @@ describe('AuthService.refresh', () => {
 describe('AuthService.googleLogin', () => {
   const dto = { credential: 'google-id-token' };
 
-  it('creates a BUYER account without a password on first sign-in', async () => {
+  it('should create a verified BUYER account without a password on first sign-in', async () => {
     const { prisma, service } = setup(null);
     const created = { ...user, password: null, googleId: 'google-sub-1' };
     prisma.user.create.mockResolvedValue(created);
@@ -188,6 +195,7 @@ describe('AuthService.googleLogin', () => {
         email: 'a@example.com',
         fullName: 'A User',
         googleId: 'google-sub-1',
+        emailVerifiedAt: expect.any(Date),
       },
     });
     expect(returned).not.toHaveProperty('password');
@@ -209,7 +217,7 @@ describe('AuthService.googleLogin', () => {
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
-  it('links an existing password account with the same email', async () => {
+  it('should link and verify an existing password account with the same email', async () => {
     const { prisma, service } = setup(null);
     prisma.user.findFirst.mockResolvedValue(user);
     prisma.user.update.mockResolvedValue({ ...user, googleId: 'google-sub-1' });
@@ -218,9 +226,26 @@ describe('AuthService.googleLogin', () => {
 
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: user.id },
-      data: { googleId: 'google-sub-1' },
+      data: { googleId: 'google-sub-1', emailVerifiedAt: expect.any(Date) },
     });
     expect(returned.id).toBe(user.id);
+  });
+
+  it('should keep the first verification time when linking a verified account', async () => {
+    const { prisma, service } = setup(null);
+    const verifiedAt = new Date('2026-01-01T00:00:00Z');
+    prisma.user.findFirst.mockResolvedValue({
+      ...user,
+      emailVerifiedAt: verifiedAt,
+    });
+    prisma.user.update.mockResolvedValue({ ...user, googleId: 'google-sub-1' });
+
+    await service.googleLogin(dto);
+
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: user.id },
+      data: { googleId: 'google-sub-1', emailVerifiedAt: verifiedAt },
+    });
   });
 
   it('refuses an email already linked to another Google account', async () => {
@@ -278,5 +303,67 @@ describe('AuthService.login', () => {
       service.login({ email: user.email, password: 'anything' }),
     ).rejects.toThrow(new UnauthorizedException('Invalid credentials'));
     expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it('should record the client user agent and IP on the new session', async () => {
+    const { prisma, service } = setup(null);
+    prisma.user.findUnique.mockResolvedValue({
+      ...user,
+      password: bcrypt.hashSync('correct-password', 4),
+    });
+
+    await service.login(
+      { email: user.email, password: 'correct-password' },
+      {
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+        ipAddress: '203.0.113.7',
+      },
+    );
+
+    expect(prisma.session.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: user.id,
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+        ipAddress: '203.0.113.7',
+      }),
+    });
+  });
+});
+
+describe('AuthService.register', () => {
+  const dto = {
+    email: 'new@example.com',
+    password: 'secret-password',
+    fullName: 'New User',
+  };
+
+  it('should email a verification link to the new account', async () => {
+    const { prisma, service, emailVerification } = setup(null);
+    prisma.user.create.mockResolvedValue({ ...user, email: dto.email });
+
+    const { user: returned } = await service.register(dto);
+
+    expect(returned.emailVerifiedAt).toBeNull();
+    expect(emailVerification.sendLink).toHaveBeenCalledWith(
+      expect.objectContaining({ id: user.id, email: dto.email }),
+    );
+  });
+
+  it('should still sign the user up when the verification email fails', async () => {
+    const { prisma, service, emailVerification } = setup(null);
+    prisma.user.create.mockResolvedValue({ ...user, email: dto.email });
+    emailVerification.sendLink.mockRejectedValue(new Error('provider down'));
+
+    const { tokens } = await service.register(dto);
+
+    expect(tokens.accessToken).toEqual(expect.any(String));
+  });
+
+  it('should not send an email when the account could not be created', async () => {
+    const { prisma, service, emailVerification } = setup(null);
+    prisma.user.findUnique.mockResolvedValue(user);
+
+    await expect(service.register(dto)).rejects.toThrow(ConflictException);
+    expect(emailVerification.sendLink).not.toHaveBeenCalled();
   });
 });
