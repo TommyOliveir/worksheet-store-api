@@ -7,7 +7,7 @@ import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { DeleteAccountDto } from './dto/delete-account.dto';
-import { Role, User } from '@prisma/client';
+import { Role, SchoolRole, User } from '@prisma/client';
 
 // What a deleted account keeps: nothing that identifies the person. The email
 // stays unique (the column requires it) and can never receive mail (.invalid
@@ -46,7 +46,10 @@ export class UsersService {
   // 403 rather than 401 for a failed check, since the client reads a 401 as
   // a lost session and would sign the user out.
   async deleteAccount(userId: string, dto: DeleteAccountDto): Promise<void> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { schoolMembership: true },
+    });
 
     if (!user) {
       throw new NotFoundException('User not found');
@@ -57,6 +60,13 @@ export class UsersService {
     if (user.role !== Role.BUYER) {
       throw new ForbiddenException(
         'Teacher and admin accounts cannot be deleted here. Please contact support.',
+      );
+    }
+
+    // The school would be left with nobody to run it.
+    if (user.schoolMembership?.role === SchoolRole.ADMIN) {
+      throw new ForbiddenException(
+        'School admin accounts cannot be deleted here. Please contact support.',
       );
     }
 

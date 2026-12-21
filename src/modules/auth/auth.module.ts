@@ -16,11 +16,13 @@ import { AuthTokenService } from './auth-token.service';
 import { EmailVerificationService } from './email-verification.service';
 import { PasswordResetService } from './password-reset.service';
 import { MailModule } from '../mail/mail.module';
+import { SchoolsModule } from '../schools/schools.module';
 
 @Module({
   imports: [
     PassportModule,
     MailModule,
+    SchoolsModule,
     // No default secret: access and refresh tokens are signed with different
     // ones, so every sign call names its own.
     JwtModule.register({}),

@@ -9,6 +9,7 @@ import { AuthConfig } from './auth.config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { GoogleIdentity, GoogleTokenVerifier } from './google-token.verifier';
 import { EmailVerificationService } from './email-verification.service';
+import { SchoolsService } from '../schools/schools.service';
 
 const config: AuthConfig = {
   accessSecret: 'access-secret',
@@ -84,6 +85,7 @@ function setup(session: ReturnType<typeof sessionRow> | null) {
     verify: vi.fn().mockResolvedValue(googleIdentity),
   };
   const emailVerification = { sendLink: vi.fn().mockResolvedValue(undefined) };
+  const schools = { createForUser: vi.fn().mockResolvedValue({}) };
   const jwt = new JwtService();
   const service = new AuthService(
     prisma as unknown as PrismaService,
@@ -91,8 +93,9 @@ function setup(session: ReturnType<typeof sessionRow> | null) {
     config,
     googleVerifier as unknown as GoogleTokenVerifier,
     emailVerification as unknown as EmailVerificationService,
+    schools as unknown as SchoolsService,
   );
-  return { prisma, jwt, service, googleVerifier, emailVerification };
+  return { prisma, jwt, service, googleVerifier, emailVerification, schools };
 }
 
 describe('AuthService.refresh', () => {
@@ -365,5 +368,145 @@ describe('AuthService.register', () => {
 
     await expect(service.register(dto)).rejects.toThrow(ConflictException);
     expect(emailVerification.sendLink).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthService.registerSchool', () => {
+  const dto = {
+    email: 'head@school.example',
+    password: 'secret-password',
+    fullName: 'Head Teacher',
+    school: { name: 'Hillside Primary', plan: 'STANDARD' as const },
+  };
+
+  it('should create the account, its school and the session in one transaction', async () => {
+    const { prisma, service, schools, emailVerification } = setup(null);
+    prisma.user.create.mockResolvedValue({ ...user, email: dto.email });
+
+    const { user: returned } = await service.registerSchool(dto);
+
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expect(prisma.user.create).toHaveBeenCalledWith({
+      data: expect.not.objectContaining({ school: expect.anything() }),
+    });
+    expect(schools.createForUser).toHaveBeenCalledWith(
+      prisma,
+      user.id,
+      dto.school,
+    );
+    expect(prisma.session.create).toHaveBeenCalledOnce();
+    expect(returned.role).toBe('BUYER');
+    expect(emailVerification.sendLink).toHaveBeenCalledOnce();
+  });
+
+  it('should start no session and send no email when the school fails', async () => {
+    const { prisma, service, schools, emailVerification } = setup(null);
+    prisma.user.create.mockResolvedValue({ ...user, email: dto.email });
+    schools.createForUser.mockRejectedValue(new Error('insert failed'));
+
+    await expect(service.registerSchool(dto)).rejects.toThrow('insert failed');
+    expect(prisma.session.create).not.toHaveBeenCalled();
+    expect(emailVerification.sendLink).not.toHaveBeenCalled();
+  });
+
+  it('should refuse an email that already has an account', async () => {
+    const { prisma, service, schools } = setup(null);
+    prisma.user.findUnique.mockResolvedValue(user);
+
+    await expect(service.registerSchool(dto)).rejects.toThrow(
+      ConflictException,
+    );
+    expect(schools.createForUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthService.googleRegisterSchool', () => {
+  const dto = {
+    credential: 'google-id-token',
+    school: { name: 'Hillside Primary', plan: 'SMALL' as const },
+  };
+
+  it('should create the Google account, its school and the session in one transaction', async () => {
+    const { prisma, service, schools } = setup(null);
+    const created = { ...user, password: null, googleId: 'google-sub-1' };
+    prisma.user.create.mockResolvedValue(created);
+
+    await service.googleRegisterSchool(dto);
+
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expect(prisma.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ emailVerifiedAt: expect.any(Date) }),
+    });
+    expect(schools.createForUser).toHaveBeenCalledWith(
+      prisma,
+      user.id,
+      dto.school,
+    );
+    expect(prisma.session.create).toHaveBeenCalledOnce();
+  });
+
+  it('should add the school to an account already linked to Google', async () => {
+    const { prisma, service, schools } = setup(null);
+    prisma.user.findUnique.mockResolvedValue({
+      ...user,
+      googleId: 'google-sub-1',
+    });
+
+    await service.googleRegisterSchool(dto);
+
+    expect(prisma.user.create).not.toHaveBeenCalled();
+    expect(schools.createForUser).toHaveBeenCalledWith(
+      prisma,
+      user.id,
+      dto.school,
+    );
+  });
+
+  it('should start no session when the account already has a school', async () => {
+    const { prisma, service, schools } = setup(null);
+    prisma.user.findUnique.mockResolvedValue({
+      ...user,
+      googleId: 'google-sub-1',
+    });
+    schools.createForUser.mockRejectedValue(
+      new ConflictException('You already belong to a school'),
+    );
+
+    await expect(service.googleRegisterSchool(dto)).rejects.toThrow(
+      ConflictException,
+    );
+    expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it('should reject an unverified Google email before writing anything', async () => {
+    const { prisma, service, googleVerifier, schools } = setup(null);
+    googleVerifier.verify.mockResolvedValue({
+      ...googleIdentity,
+      emailVerified: false,
+    });
+
+    await expect(service.googleRegisterSchool(dto)).rejects.toThrow(
+      UnauthorizedException,
+    );
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(schools.createForUser).not.toHaveBeenCalled();
+  });
+
+  it('should still create the school when a concurrent sign-in won the account race', async () => {
+    const { prisma, service, schools } = setup(null);
+    prisma.user.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    );
+    prisma.user.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...user, googleId: 'google-sub-1' });
+
+    await service.googleRegisterSchool(dto);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(schools.createForUser).toHaveBeenCalledOnce();
   });
 });

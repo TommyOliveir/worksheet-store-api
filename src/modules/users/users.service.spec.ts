@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
-import { User } from '@prisma/client';
+import { SchoolMembership, User } from '@prisma/client';
 import { UsersService } from './users.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
@@ -18,7 +18,11 @@ const buyer: User = {
   updatedAt: new Date(),
 };
 
-function setup(user: User | null = buyer) {
+type UserRow = User & {
+  schoolMembership?: Pick<SchoolMembership, 'role'> | null;
+};
+
+function setup(user: UserRow | null = buyer) {
   const prisma = {
     user: {
       findUnique: vi.fn().mockResolvedValue(user),
@@ -114,6 +118,31 @@ describe('UsersService.deleteAccount', () => {
       expect(prisma.$transaction).not.toHaveBeenCalled();
     },
   );
+
+  it('should refuse to delete the admin of a school', async () => {
+    const { prisma, service } = setup({
+      ...buyer,
+      schoolMembership: { role: 'ADMIN' },
+    });
+
+    await expect(service.deleteAccount('user-1', confirmed)).rejects.toThrow(
+      new ForbiddenException(
+        'School admin accounts cannot be deleted here. Please contact support.',
+      ),
+    );
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('should delete a teacher of a school', async () => {
+    const { prisma, service } = setup({
+      ...buyer,
+      schoolMembership: { role: 'TEACHER' },
+    });
+
+    await service.deleteAccount('user-1', confirmed);
+
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+  });
 
   it('should answer 404 when the user no longer exists', async () => {
     const { service } = setup(null);

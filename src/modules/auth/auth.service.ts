@@ -10,14 +10,17 @@ import * as bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
+import { RegisterSchoolDto } from './dto/register-school.dto';
 import { LoginDto } from './dto/login.dto';
 import { Prisma, User } from '@prisma/client';
 import { AUTH_CONFIG, AuthConfig } from './auth.config';
 import { AuthTokens } from './auth-cookie.service';
 import { GoogleLoginDto } from './dto/google-login.dto';
+import { GoogleSchoolDto } from './dto/google-school.dto';
 import { GoogleIdentity, GoogleTokenVerifier } from './google-token.verifier';
 import { hashesMatch, hashToken } from './token-hash.util';
 import { EmailVerificationService } from './email-verification.service';
+import { SchoolsService } from '../schools/schools.service';
 
 export interface AuthResult {
   user: Omit<User, 'password'>;
@@ -29,6 +32,13 @@ export interface ClientInfo {
   userAgent?: string;
   ipAddress?: string;
 }
+
+// Writes whatever else a sign-up creates (a school), in the same transaction
+// as the account.
+type WithAccount = (
+  tx: Prisma.TransactionClient,
+  user: User,
+) => Promise<unknown>;
 
 // Thrown when a refresh lost a race with another refresh of the same session,
 // typically two tabs whose access tokens expired together. The session is
@@ -66,57 +76,27 @@ export class AuthService {
     @Inject(AUTH_CONFIG) private readonly config: AuthConfig,
     private readonly googleVerifier: GoogleTokenVerifier,
     private readonly emailVerification: EmailVerificationService,
+    private readonly schools: SchoolsService,
   ) {}
 
   async register(
     dto: RegisterDto,
     client: ClientInfo = {},
   ): Promise<AuthResult> {
-    const existing = await this.prisma.user.findUnique({
-      where: { email: dto.email },
-    });
+    return this.createAccount(dto, client);
+  }
 
-    if (existing) {
-      throw new ConflictException('User with this email already exists');
-    }
-
-    const hashedPassword = await bcrypt.hash(dto.password, 10);
-
-    let result: AuthResult;
-    try {
-      // Written together: a session that failed after the user was created
-      // would report an error for an account that now exists, and the retry
-      // would be rejected as a duplicate email with no way forward.
-      result = await this.prisma.$transaction(async (tx) => {
-        // `role` is deliberately not read from the request. It defaults to
-        // BUYER in the schema, so signup cannot be used to mint an ADMIN.
-        const user = await tx.user.create({
-          data: {
-            email: dto.email,
-            password: hashedPassword,
-            fullName: dto.fullName,
-          },
-        });
-
-        const tokens = await this.startSession(tx, user, client);
-        return { user: withoutPassword(user), tokens };
-      });
-    } catch (error) {
-      // Two concurrent signups for the same email both clear the check above;
-      // the unique index decides, and the loser reports the same conflict.
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
-        throw new ConflictException('User with this email already exists');
-      }
-
-      throw error;
-    }
-
-    // After the commit: the email carries a token for the saved account.
-    await this.sendVerificationLink(result.user);
-    return result;
+  // A new account that runs a new school: the user, the school, its admin
+  // membership and the session are written together, so a failure leaves no
+  // account without the school it was made for.
+  async registerSchool(
+    dto: RegisterSchoolDto,
+    client: ClientInfo = {},
+  ): Promise<AuthResult> {
+    const { school, ...account } = dto;
+    return this.createAccount(account, client, (tx, user) =>
+      this.schools.createForUser(tx, user.id, school),
+    );
   }
 
   async login(dto: LoginDto, client: ClientInfo = {}): Promise<AuthResult> {
@@ -152,6 +132,27 @@ export class AuthService {
     dto: GoogleLoginDto,
     client: ClientInfo = {},
   ): Promise<AuthResult> {
+    return this.signInWithGoogle(dto, client);
+  }
+
+  // Signs in with Google (creating or linking the account as googleLogin
+  // does) and creates the school it will run, in one transaction. An account
+  // that already belongs to a school gets a 409 and no session.
+  async googleRegisterSchool(
+    dto: GoogleSchoolDto,
+    client: ClientInfo = {},
+  ): Promise<AuthResult> {
+    const { school, ...login } = dto;
+    return this.signInWithGoogle(login, client, (tx, user) =>
+      this.schools.createForUser(tx, user.id, school),
+    );
+  }
+
+  private async signInWithGoogle(
+    dto: GoogleLoginDto,
+    client: ClientInfo,
+    withAccount?: WithAccount,
+  ): Promise<AuthResult> {
     const identity = await this.googleVerifier.verify(dto.credential);
 
     // Linking by email is only safe when Google vouches for the address;
@@ -162,7 +163,7 @@ export class AuthService {
 
     let result: AuthResult;
     try {
-      result = await this.startGoogleSession(identity, client);
+      result = await this.startGoogleSession(identity, client, withAccount);
     } catch (error) {
       // Two first-time sign-ins for the same Google account can both miss the
       // lookup and race to create it. The loser retries, and then finds the
@@ -171,7 +172,7 @@ export class AuthService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        result = await this.startGoogleSession(identity, client);
+        result = await this.startGoogleSession(identity, client, withAccount);
       } else {
         throw error;
       }
@@ -261,11 +262,13 @@ export class AuthService {
   private startGoogleSession(
     identity: GoogleIdentity,
     client: ClientInfo,
+    withAccount?: WithAccount,
   ): Promise<AuthResult> {
     // One transaction, as in register: an account must not be created or
     // linked without the session that was the point of the request.
     return this.prisma.$transaction(async (tx) => {
       const user = await this.findOrCreateGoogleUser(tx, identity);
+      await withAccount?.(tx, user);
       const tokens = await this.startSession(tx, user, client);
       return { user: withoutPassword(user), tokens };
     });
@@ -309,6 +312,59 @@ export class AuthService {
     return db.user.create({
       data: { email, fullName, googleId, emailVerifiedAt: new Date() },
     });
+  }
+
+  private async createAccount(
+    dto: RegisterDto,
+    client: ClientInfo,
+    withAccount?: WithAccount,
+  ): Promise<AuthResult> {
+    const existing = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+    });
+
+    if (existing) {
+      throw new ConflictException('User with this email already exists');
+    }
+
+    const hashedPassword = await bcrypt.hash(dto.password, 10);
+
+    let result: AuthResult;
+    try {
+      // Written together: a session that failed after the user was created
+      // would report an error for an account that now exists, and the retry
+      // would be rejected as a duplicate email with no way forward.
+      result = await this.prisma.$transaction(async (tx) => {
+        // `role` is deliberately not read from the request. It defaults to
+        // BUYER in the schema, so signup cannot be used to mint an ADMIN.
+        const user = await tx.user.create({
+          data: {
+            email: dto.email,
+            password: hashedPassword,
+            fullName: dto.fullName,
+          },
+        });
+
+        await withAccount?.(tx, user);
+        const tokens = await this.startSession(tx, user, client);
+        return { user: withoutPassword(user), tokens };
+      });
+    } catch (error) {
+      // Two concurrent signups for the same email both clear the check above;
+      // the unique index decides, and the loser reports the same conflict.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException('User with this email already exists');
+      }
+
+      throw error;
+    }
+
+    // After the commit: the email carries a token for the saved account.
+    await this.sendVerificationLink(result.user);
+    return result;
   }
 
   // The account exists either way, so a failed email doesn't fail sign-up:

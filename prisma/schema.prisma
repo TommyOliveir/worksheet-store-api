@@ -17,6 +17,23 @@ enum AuthTokenType {
   PASSWORD_RESET
 }
 
+// The self-serve tiers set a school's seats when it registers (see
+// SCHOOL_PLAN_SEATS). CUSTOM is agreed by contact and its seats set by hand.
+enum SchoolPlan {
+  SMALL
+  STANDARD
+  LARGE
+  CUSTOM
+}
+
+// A role inside one school, kept apart from User.role: there TEACHER means a
+// worksheet author, which is not the same as a teacher at a school.
+enum SchoolRole {
+  ADMIN
+  TEACHER
+  STUDENT
+}
+
 enum OrderStatus {
   PENDING
   COMPLETED
@@ -46,6 +63,7 @@ model User {
   orders    Order[]
   sessions  Session[]
   authTokens AuthToken[]
+  schoolMembership SchoolMembership?
 }
 
 // A login creates a row here and both tokens carry its id. Auth is decided by
@@ -86,6 +104,38 @@ model AuthToken {
 
   @@index([userId, type])
   @@index([expiresAt])
+}
+
+// A school registered as an organisation. Seats are copied from the plan when
+// the school is created, so changing a tier later leaves existing schools as
+// they are, and a custom deal is just different numbers.
+model School {
+  id           String             @id @default(uuid())
+  name         String
+  country      String?
+  plan         SchoolPlan
+  teacherSeats Int
+  studentSeats Int
+  // Free trial, no card. Nothing is locked when it ends yet; billing comes
+  // with Stripe subscriptions.
+  trialEndsAt  DateTime
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  members      SchoolMembership[]
+}
+
+// Who belongs to a school and as what. One school per user for now, which the
+// unique userId enforces.
+model SchoolMembership {
+  id        String     @id @default(uuid())
+  schoolId  String
+  school    School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  userId    String     @unique
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      SchoolRole
+  createdAt DateTime   @default(now())
+
+  @@index([schoolId, role])
 }
 
 model Worksheet {

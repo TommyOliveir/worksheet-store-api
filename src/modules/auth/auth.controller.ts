@@ -19,8 +19,10 @@ import {
 } from './auth.service';
 import { AuthCookieService } from './auth-cookie.service';
 import { RegisterDto } from './dto/register.dto';
+import { RegisterSchoolDto } from './dto/register-school.dto';
 import { LoginDto } from './dto/login.dto';
 import { GoogleLoginDto } from './dto/google-login.dto';
+import { GoogleSchoolDto } from './dto/google-school.dto';
 import { RefreshTokenContext } from './strategies/jwt-refresh.strategy';
 import { Public } from '../../common/decorators/public.decorator';
 import { GetSessionId } from '../../common/decorators/get-session-id.decorator';
@@ -65,6 +67,22 @@ export class AuthController {
     return this.respond(res, await this.authService.register(dto, client));
   }
 
+  // Signing up as a school: the account and the school in one request. A
+  // signed-in user adds a school with POST /schools instead.
+  @Public()
+  @Throttle(CREDENTIALS_THROTTLE)
+  @Post('register-school')
+  async registerSchool(
+    @Body() dto: RegisterSchoolDto,
+    @Res({ passthrough: true }) res: Response,
+    @GetClientInfo() client: ClientInfo,
+  ): Promise<AuthResponse> {
+    return this.respond(
+      res,
+      await this.authService.registerSchool(dto, client),
+    );
+  }
+
   @Public()
   @Throttle(CREDENTIALS_THROTTLE)
   @UseGuards(EmailThrottleGuard)
@@ -90,6 +108,22 @@ export class AuthController {
     @GetClientInfo() client: ClientInfo,
   ): Promise<AuthResponse> {
     return this.respond(res, await this.authService.googleLogin(dto, client));
+  }
+
+  // Signing up as a school with Google: the Google account (created or
+  // linked as in /auth/google) and its school in one request.
+  @Public()
+  @Throttle(CREDENTIALS_THROTTLE)
+  @Post('google-school')
+  async googleSchool(
+    @Body() dto: GoogleSchoolDto,
+    @Res({ passthrough: true }) res: Response,
+    @GetClientInfo() client: ClientInfo,
+  ): Promise<AuthResponse> {
+    return this.respond(
+      res,
+      await this.authService.googleRegisterSchool(dto, client),
+    );
   }
 
   // @Public() because the access token is expected to have expired by the

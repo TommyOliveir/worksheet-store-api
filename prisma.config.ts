@@ -5,6 +5,8 @@ export default defineConfig({
   schema: 'prisma/schema.prisma',
   migrations: {
     path: 'prisma/migrations',
+    // Dev-only sample catalog; run manually with `npx prisma db seed`.
+    seed: 'node --experimental-strip-types prisma/seed.ts',
   },
   datasource: {
     url: env('DATABASE_URL'),
