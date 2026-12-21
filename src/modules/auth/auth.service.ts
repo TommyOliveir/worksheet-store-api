@@ -21,6 +21,12 @@ export interface AuthResult {
   tokens: AuthTokens;
 }
 
+// Recorded on the session row so the user can tell their sessions apart.
+export interface ClientInfo {
+  userAgent?: string;
+  ipAddress?: string;
+}
+
 // Thrown when a refresh lost a race with another refresh of the same session,
 // typically two tabs whose access tokens expired together. The session is
 // fine and the winner's cookies are already in the browser, so the caller must
@@ -71,7 +77,10 @@ export class AuthService {
     private readonly googleVerifier: GoogleTokenVerifier,
   ) {}
 
-  async register(dto: RegisterDto, userAgent?: string): Promise<AuthResult> {
+  async register(
+    dto: RegisterDto,
+    client: ClientInfo = {},
+  ): Promise<AuthResult> {
     const existing = await this.prisma.user.findUnique({
       where: { email: dto.email },
     });
@@ -97,7 +106,7 @@ export class AuthService {
           },
         });
 
-        const tokens = await this.startSession(tx, user, userAgent);
+        const tokens = await this.startSession(tx, user, client);
         return { user: withoutPassword(user), tokens };
       });
     } catch (error) {
@@ -114,7 +123,7 @@ export class AuthService {
     }
   }
 
-  async login(dto: LoginDto, userAgent?: string): Promise<AuthResult> {
+  async login(dto: LoginDto, client: ClientInfo = {}): Promise<AuthResult> {
     const user = await this.prisma.user.findUnique({
       where: { email: dto.email },
     });
@@ -132,7 +141,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    const tokens = await this.startSession(this.prisma, user, userAgent);
+    const tokens = await this.startSession(this.prisma, user, client);
 
     // Housekeeping only, and nothing depends on the outcome, so a failure
     // here must not cost the user their login.
@@ -145,7 +154,7 @@ export class AuthService {
   // result is the same session and cookies a password login produces.
   async googleLogin(
     dto: GoogleLoginDto,
-    userAgent?: string,
+    client: ClientInfo = {},
   ): Promise<AuthResult> {
     const identity = await this.googleVerifier.verify(dto.credential);
 
@@ -157,7 +166,7 @@ export class AuthService {
 
     let result: AuthResult;
     try {
-      result = await this.startGoogleSession(identity, userAgent);
+      result = await this.startGoogleSession(identity, client);
     } catch (error) {
       // Two first-time sign-ins for the same Google account can both miss the
       // lookup and race to create it. The loser retries, and then finds the
@@ -166,7 +175,7 @@ export class AuthService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        result = await this.startGoogleSession(identity, userAgent);
+        result = await this.startGoogleSession(identity, client);
       } else {
         throw error;
       }
@@ -255,13 +264,13 @@ export class AuthService {
 
   private startGoogleSession(
     identity: GoogleIdentity,
-    userAgent?: string,
+    client: ClientInfo,
   ): Promise<AuthResult> {
     // One transaction, as in register: an account must not be created or
     // linked without the session that was the point of the request.
     return this.prisma.$transaction(async (tx) => {
       const user = await this.findOrCreateGoogleUser(tx, identity);
-      const tokens = await this.startSession(tx, user, userAgent);
+      const tokens = await this.startSession(tx, user, client);
       return { user: withoutPassword(user), tokens };
     });
   }
@@ -300,7 +309,7 @@ export class AuthService {
   private async startSession(
     db: Prisma.TransactionClient,
     user: User,
-    userAgent?: string,
+    client: ClientInfo,
   ): Promise<AuthTokens> {
     // The id is chosen here rather than by the database so the tokens, which
     // carry it, can be signed before the row is written, and the row is then
@@ -313,7 +322,8 @@ export class AuthService {
         id: sessionId,
         userId: user.id,
         expiresAt: this.sessionExpiresAt(),
-        userAgent,
+        userAgent: client.userAgent,
+        ipAddress: client.ipAddress,
         refreshTokenHash: hashToken(tokens.refreshToken),
       },
     });

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'crypto';
+import * as bcrypt from 'bcrypt';
 import { Prisma, User } from '@prisma/client';
 import { AuthService, StaleRefreshTokenException } from './auth.service';
 import { AuthConfig } from './auth.config';
@@ -38,6 +39,7 @@ function sessionRow(overrides: Record<string, unknown> = {}) {
     userId: user.id,
     user,
     userAgent: null,
+    ipAddress: null,
     refreshTokenHash: sha256('current-token'),
     refreshedAt: null,
     expiresAt: new Date(Date.now() + 60_000),
@@ -278,5 +280,29 @@ describe('AuthService.login', () => {
       service.login({ email: user.email, password: 'anything' }),
     ).rejects.toThrow(new UnauthorizedException('Invalid credentials'));
     expect(prisma.session.create).not.toHaveBeenCalled();
+  });
+
+  it('should record the client user agent and IP on the new session', async () => {
+    const { prisma, service } = setup(null);
+    prisma.user.findUnique.mockResolvedValue({
+      ...user,
+      password: bcrypt.hashSync('correct-password', 4),
+    });
+
+    await service.login(
+      { email: user.email, password: 'correct-password' },
+      {
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+        ipAddress: '203.0.113.7',
+      },
+    );
+
+    expect(prisma.session.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: user.id,
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+        ipAddress: '203.0.113.7',
+      }),
+    });
   });
 });

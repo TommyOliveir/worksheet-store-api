@@ -43,6 +43,9 @@ model Session {
   userId           String
   user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   userAgent        String?
+  // The visitor's address when the session started, shown in the session
+  // list. Removed with the row when the session expires.
+  ipAddress        String?
   // SHA-256 of the one refresh token currently valid for this session. Each
   // refresh replaces it, so a token that has already been used stops matching.
   refreshTokenHash String?

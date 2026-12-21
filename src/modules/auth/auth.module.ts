@@ -4,6 +4,8 @@ import { PassportModule } from '@nestjs/passport';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
+import { SessionsController } from './sessions.controller';
+import { SessionsService } from './sessions.service';
 import { AuthCookieService } from './auth-cookie.service';
 import { AUTH_CONFIG, loadAuthConfig } from './auth.config';
 import { JwtStrategy } from './strategies/jwt.strategy';
@@ -18,7 +20,7 @@ import { GoogleTokenVerifier } from './google-token.verifier';
     // ones, so every sign call names its own.
     JwtModule.register({}),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, SessionsController],
   providers: [
     {
       provide: AUTH_CONFIG,
@@ -27,6 +29,7 @@ import { GoogleTokenVerifier } from './google-token.verifier';
     },
     AuthService,
     AuthCookieService,
+    SessionsService,
     JwtStrategy,
     JwtRefreshStrategy,
     SessionCleanupService,

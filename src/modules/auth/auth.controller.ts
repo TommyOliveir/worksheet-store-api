@@ -4,7 +4,6 @@ import {
   Body,
   HttpCode,
   HttpStatus,
-  Headers,
   Req,
   Res,
   UseGuards,
@@ -15,6 +14,7 @@ import { User } from '@prisma/client';
 import {
   AuthService,
   AuthResult,
+  ClientInfo,
   StaleRefreshTokenException,
 } from './auth.service';
 import { AuthCookieService } from './auth-cookie.service';
@@ -24,6 +24,7 @@ import { GoogleLoginDto } from './dto/google-login.dto';
 import { RefreshTokenContext } from './strategies/jwt-refresh.strategy';
 import { Public } from '../../common/decorators/public.decorator';
 import { GetSessionId } from '../../common/decorators/get-session-id.decorator';
+import { GetClientInfo } from '../../common/decorators/get-client-info.decorator';
 import { JwtRefreshGuard } from '../../common/guards/jwt-refresh.guard';
 import { LoginAttemptsGuard } from '../../common/guards/login-attempts.guard';
 
@@ -49,9 +50,9 @@ export class AuthController {
   async register(
     @Body() dto: RegisterDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('user-agent') userAgent?: string,
+    @GetClientInfo() client: ClientInfo,
   ): Promise<AuthResponse> {
-    return this.respond(res, await this.authService.register(dto, userAgent));
+    return this.respond(res, await this.authService.register(dto, client));
   }
 
   @Public()
@@ -62,9 +63,9 @@ export class AuthController {
   async login(
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('user-agent') userAgent?: string,
+    @GetClientInfo() client: ClientInfo,
   ): Promise<AuthResponse> {
-    return this.respond(res, await this.authService.login(dto, userAgent));
+    return this.respond(res, await this.authService.login(dto, client));
   }
 
   // The browser gets an ID token from Google Identity Services and posts it
@@ -76,12 +77,9 @@ export class AuthController {
   async google(
     @Body() dto: GoogleLoginDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('user-agent') userAgent?: string,
+    @GetClientInfo() client: ClientInfo,
   ): Promise<AuthResponse> {
-    return this.respond(
-      res,
-      await this.authService.googleLogin(dto, userAgent),
-    );
+    return this.respond(res, await this.authService.googleLogin(dto, client));
   }
 
   // @Public() because the access token is expected to have expired by the
