@@ -9,6 +9,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { Request, Response } from 'express';
 import { User } from '@prisma/client';
 import {
@@ -24,11 +25,16 @@ import { RefreshTokenContext } from './strategies/jwt-refresh.strategy';
 import { Public } from '../../common/decorators/public.decorator';
 import { GetSessionId } from '../../common/decorators/get-session-id.decorator';
 import { JwtRefreshGuard } from '../../common/guards/jwt-refresh.guard';
+import { LoginAttemptsGuard } from '../../common/guards/login-attempts.guard';
 
 // Tokens travel only as httpOnly cookies; the body carries the user alone.
 export interface AuthResponse {
   user: Omit<User, 'password'>;
 }
+
+// Per IP, for the routes that take credentials or create accounts: enough for
+// a person retyping a password, far too few for guessing one.
+const CREDENTIALS_THROTTLE = { default: { limit: 5, ttl: 60_000 } };
 
 @Controller('auth')
 export class AuthController {
@@ -38,6 +44,7 @@ export class AuthController {
   ) {}
 
   @Public()
+  @Throttle(CREDENTIALS_THROTTLE)
   @Post('register')
   async register(
     @Body() dto: RegisterDto,
@@ -48,6 +55,8 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(CREDENTIALS_THROTTLE)
+  @UseGuards(LoginAttemptsGuard)
   @HttpCode(HttpStatus.OK)
   @Post('login')
   async login(
@@ -61,6 +70,7 @@ export class AuthController {
   // The browser gets an ID token from Google Identity Services and posts it
   // here; the API verifies it and starts an ordinary cookie session.
   @Public()
+  @Throttle(CREDENTIALS_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @Post('google')
   async google(
